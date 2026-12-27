@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="th">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS Voice Call</title>
+<style>
+body{margin:0;background:#07121b;color:#c8eff8;font:16px system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:20px}h1{color:#57e5ff}
+section{border:1px solid #24556a;padding:14px;margin:14px 0;border-radius:10px}
+button,input,textarea{font:inherit;box-sizing:border-box;background:#102633;color:#d8f6ff;border:1px solid #347084;padding:10px;border-radius:6px}
+button{cursor:pointer;margin:4px 3px;color:#57e5ff}textarea,input{width:100%;margin:5px 0}
+#log{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
+small{color:#8bbbc8}
+</style></head>
+<body><main><h1>JARVIS VOICE CALL</h1><small id="status">ยังไม่เชื่อมต่อ</small>
+<section><h2>1. จับคู่กับ JARVIS</h2>
+<p>สร้างคำขอแล้วส่งทั้งข้อความไปยัง Telegram Bot ที่จับคู่กับ JARVIS ไว้</p>
+<button id="offer">สร้างคำขอ</button><button id="copy">คัดลอกคำขอ</button>
+<textarea id="offerText" readonly rows="3" placeholder="คำขอจะแสดงตรงนี้"></textarea>
+<p>นำข้อความตอบกลับ /voiceanswer จากบอตมาวางด้านล่าง</p>
+<textarea id="answer" rows="3" placeholder="/voiceanswer ..."></textarea>
+<button id="connect">เชื่อมต่อ</button></section>
+<section><h2>2. สนทนา</h2><button id="mic">เปิดไมค์</button><button id="end">วางสาย</button>
+<p id="log" aria-live="polite"></p>
+<input id="typed" placeholder="พิมพ์แทนการพูด"><button id="send">ส่ง</button></section>
+<small>การถอดเสียงและอ่านออกเสียงขึ้นกับเบราว์เซอร์และเสียงที่ติดตั้ง อาจใช้บริการออนไลน์ของเบราว์เซอร์</small>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let peer=null,channel=null,recognizer=null,listening=false,waiting=false,speaking=false;
+function status(s){el("status").textContent=s}
+function log(s){el("log").textContent+=s+"\n";el("log").scrollTop=el("log").scrollHeight}
+async function pack(obj){
+  const stream=new Blob([JSON.stringify(obj)]).stream().pipeThrough(new CompressionStream("deflate"));
+  const bytes=new Uint8Array(await new Response(stream).arrayBuffer());
+  return btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(""));
+}
+async function unpack(s){
+  const bytes=Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return JSON.parse(await new Response(stream).text());
+}
+function stopMic(){
+  listening=false;
+  if(recognizer){try{recognizer.abort()}catch(e){} recognizer=null}
+  el("mic").textContent="เปิดไมค์";
+}
+function end(){
+  stopMic();speechSynthesis.cancel();speaking=false;waiting=false;
+  if(peer){peer.close();peer=null}channel=null;status("วางสายแล้ว");
+}
+function send(text){
+  text=text.trim();
+  if(!text||!channel||channel.readyState!=="open"||waiting)return;
+  if(text.length>3000){status("ข้อความยาวเกินไป");return}
+  waiting=true;
+  if(recognizer){try{recognizer.abort()}catch(e){} recognizer=null}
+  channel.send(JSON.stringify({type:"ask",text}));log("คุณ: "+text);status("รอ JARVIS");
+}
+function listen(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){status("เบราว์เซอร์นี้ไม่รองรับการถอดเสียง ใช้ช่องพิมพ์ได้");listening=false;return}
+  if(!listening||waiting||speaking||!channel||channel.readyState!=="open"||recognizer)return;
+  const r=new SR();recognizer=r;r.lang="th-TH";r.continuous=false;r.interimResults=false;
+  r.onresult=e=>{const result=e.results[e.results.length-1];if(result.isFinal)send(result[0].transcript)};
+  r.onerror=e=>{if(e.error==="not-allowed"||e.error==="service-not-allowed"||e.error==="network"){
+    listening=false;el("mic").textContent="เปิดไมค์";status("ใช้ไมค์ไม่ได้: "+e.error);
+  }};
+  r.onend=()=>{if(recognizer===r)recognizer=null;if(listening&&!waiting&&!speaking)setTimeout(listen,500)};
+  try{r.start();status("กำลังฟังภาษาไทย")}catch(e){recognizer=null;listening=false;status("เปิดไมค์ไม่สำเร็จ")}
+}
+function bindChannel(c){
+  channel=c;
+  c.onopen=()=>status("เชื่อมต่อแล้ว กดเปิดไมค์");
+  c.onclose=()=>{stopMic();status("การเชื่อมต่อสิ้นสุด")};
+  c.onmessage=e=>{
+    let m;try{m=JSON.parse(e.data)}catch(err){return}
+    waiting=false;log("JARVIS: "+m.text);
+    if(m.type==="answer"&&listening&&"speechSynthesis" in window){
+      speaking=true;const u=new SpeechSynthesisUtterance(m.text);u.lang="th-TH";
+      const done=()=>{speaking=false;if(listening)listen();else status("เชื่อมต่อแล้ว")};
+      u.onend=done;u.onerror=done;speechSynthesis.speak(u);status("JARVIS กำลังพูด");
+    }else{status("เชื่อมต่อแล้ว");if(listening)listen()}
+  };
+}
+el("offer").onclick=async()=>{
+  end();
+  try{
+    peer=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+    bindChannel(peer.createDataChannel("jarvis"));
+    peer.onconnectionstatechange=()=>{if(peer)status("WebRTC: "+peer.connectionState)};
+    await peer.setLocalDescription(await peer.createOffer());
+    if(peer.iceGatheringState!=="complete")await new Promise(resolve=>{
+      const timer=setTimeout(resolve,12000);
+      peer.addEventListener("icegatheringstatechange",()=>{if(peer&&peer.iceGatheringState==="complete"){clearTimeout(timer);resolve()}});
+    });
+    const code="/voiceoffer "+await pack({type:"offer",sdp:peer.localDescription.sdp});
+    if(code.length>3900)throw Error("คำขอยาวเกินข้อจำกัด Telegram");
+    el("offerText").value=code;status("ส่งคำขอไปยังบอต Telegram");
+  }catch(e){status("สร้างคำขอไม่สำเร็จ: "+e.message)}
+};
+el("copy").onclick=async()=>{
+  const f=el("offerText");if(!f.value)return;f.select();
+  try{await navigator.clipboard.writeText(f.value);status("คัดลอกแล้ว ส่งให้บอต Telegram")}
+  catch(e){status("เลือกข้อความแล้วกดคัดลอก")}
+};
+el("connect").onclick=async()=>{
+  try{
+    if(!peer)throw Error("สร้างคำขอก่อน");
+    const value=el("answer").value.trim().replace(/^\/voiceanswer\s+/,"");
+    const answer=await unpack(value);
+    if(answer.type!=="answer")throw Error("คำตอบไม่ถูกต้อง");
+    await peer.setRemoteDescription(answer);status("กำลังเชื่อมต่อ...");
+  }catch(e){status("เชื่อมต่อไม่สำเร็จ: "+e.message)}
+};
+el("mic").onclick=()=>{
+  if(listening){stopMic();return}
+  if(!channel||channel.readyState!=="open"){status("เชื่อมต่อก่อน");return}
+  listening=true;el("mic").textContent="ปิดไมค์";listen();
+};
+el("send").onclick=()=>{const t=el("typed");send(t.value);t.value=""};
+el("end").onclick=end;
+</script></body></html>
